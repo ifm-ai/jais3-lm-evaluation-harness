@@ -394,16 +394,6 @@ def bleu_fn(items):  # This is a passthrough function
 
 
 @register_metric(
-    metric="spbleu",
-    higher_is_better=True,
-    output_type="generate_until",
-    aggregation="spbleu",
-)
-def spbleu_fn(items):  # This is a passthrough function
-    return items
-
-
-@register_metric(
     metric="chrf",
     higher_is_better=True,
     output_type="generate_until",
@@ -414,19 +404,32 @@ def chrf_fn(items):  # This is a passthrough function
 
 
 @register_metric(
-    metric="chrfpp",
-    higher_is_better=True,
-    output_type="generate_until",
-    aggregation="chrfpp",
-)
-
-@register_metric(
     metric="chrf++",
     higher_is_better=True,
     output_type="generate_until",
     aggregation="chrf++",
 )
 def chrfpp_fn(items):  # This is a passthrough function
+    return items
+
+
+@register_metric(
+    metric="chrfpp",
+    higher_is_better=True,
+    output_type="generate_until",
+    aggregation="chrfpp",
+)
+def chrfpp_alias_fn(items):  # This is a passthrough function
+    return items
+
+
+@register_metric(
+    metric="spbleu",
+    higher_is_better=True,
+    output_type="generate_until",
+    aggregation="spbleu",
+)
+def spbleu_fn(items):  # This is a passthrough function
     return items
 
 
@@ -635,8 +638,8 @@ def stderr_for_metric(
         f1_score,
         perplexity,
         bleu,
-        spbleu,
         chrf,
+        spbleu,
         chrfpp,
         ter,
         nanmean,

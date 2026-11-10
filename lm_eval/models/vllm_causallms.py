@@ -13,12 +13,13 @@ from tqdm import tqdm
 from vllm import LLM, SamplingParams, TokensPrompt
 from vllm.lora.request import LoRARequest
 
-from lm_eval.api.model import TemplateLM
+from lm_eval.api.model import GenerationWithMetadata, TemplateLM
 from lm_eval.api.registry import register_model
 from lm_eval.models.utils import (
     DEFAULT_MAX_LENGTH,
     Collator,
     _add_special_kwargs,
+    compile_think_end_token,
     configure_pad_token,
     handle_stop_sequences,
     has_bos_prefix,
@@ -26,6 +27,7 @@ from lm_eval.models.utils import (
     normalize_gen_kwargs,
     postprocess_generated_text,
     resolve_max_length,
+    split_reasoning,
     undistribute,
 )
 from lm_eval.utils import (
@@ -48,6 +50,8 @@ except ModuleNotFoundError:
     from vllm.transformers_utils.tokenizer import get_tokenizer
 
 if TYPE_CHECKING:
+    import re
+
     from transformers import PreTrainedTokenizerBase
 
     from lm_eval.api.instance import Instance
@@ -85,7 +89,11 @@ class VLLM(TemplateLM):
         enable_thinking: bool | None = None,
         chat_template_args: dict | None = None,
         # End marker for thinking tags - splits to get response after this token (if provided).
+        # Interpreted as a regex; the response starts after its LAST match.
         think_end_token: str | None = None,
+        # Attach per-request completion metadata (reasoning split, token counts,
+        # finish reason) to `Instance.generation_metadata`.
+        log_completion_metadata: bool = False,
         max_lora_rank: int = 16,
         truncation_side: Literal["left", "right", "middle"] = "left",
         **kwargs,
@@ -111,7 +119,8 @@ class VLLM(TemplateLM):
                 "environment variable before running lm-eval."
             )
             kwargs.pop("device")
-        self.think_end_token = think_end_token
+        self.think_end_token = compile_think_end_token(think_end_token)
+        self.log_completion_metadata = log_completion_metadata
         self._max_length = max_model_len if max_model_len is not None else max_length
         self.tensor_parallel_size = int(tensor_parallel_size)
         # truncation strategy for inputs exceeding max length
@@ -185,11 +194,9 @@ class VLLM(TemplateLM):
             "enable_thinking", enable_thinking
         )
 
-        self.enable_thinking = enable_thinking
-
-        if enable_thinking and think_end_token is None:
+        if self.enable_thinking and think_end_token is None:
             raise ValueError(
-                f"Got {enable_thinking=}, but {think_end_token=}. think_end_token is required when using `enable_thinking=True`. Please provide it, and refer to https://github.com/EleutherAI/lm-evaluation-harness/blob/main/docs/interface.md."
+                f"Got enable_thinking={self.enable_thinking}, but {think_end_token=}. think_end_token is required when using `enable_thinking=True`. Please provide it, and refer to https://github.com/EleutherAI/lm-evaluation-harness/blob/main/docs/interface.md."
             )
 
         if parse_version(version("vllm")) >= parse_version("0.8.3") and hasattr(
@@ -544,11 +551,134 @@ class VLLM(TemplateLM):
 
         return loglikelihoods
 
+    def _encode_metadata_text(self, text: str) -> list[int]:
+        if not text:
+            return []
+        return list(self.tokenizer.encode(text, add_special_tokens=False))
+
+    def _decode_metadata_ids(self, token_ids: list[int]) -> str:
+        # Match the detokenization settings applied in `modify_gen_kwargs`.
+        return self.tokenizer.decode(
+            token_ids,
+            skip_special_tokens=False,
+            spaces_between_special_tokens=False,
+        )
+
+    @staticmethod
+    def _find_last_subsequence(
+        sequence: list[int], subsequence: list[int]
+    ) -> int | None:
+        if not subsequence or len(subsequence) > len(sequence):
+            return None
+        for idx in range(len(sequence) - len(subsequence), -1, -1):
+            if sequence[idx : idx + len(subsequence)] == subsequence:
+                return idx
+        return None
+
+    def _token_index_for_char(self, token_ids: list[int], char_pos: int) -> int:
+        """Smallest k such that decoding token_ids[:k] covers `char_pos` characters."""
+        lo, hi = 0, len(token_ids)
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if len(self._decode_metadata_ids(token_ids[:mid])) >= char_pos:
+                hi = mid
+            else:
+                lo = mid + 1
+        return lo
+
+    def _count_split_tokens(
+        self, text: str, token_ids: list[int], match: re.Match
+    ) -> tuple[int, int, str]:
+        """Return (reasoning_token_count, answer_token_count, method) for a split at `match`.
+
+        Methods, in order of preference:
+        - "delimiter_ids": the matched tag's own token ids occur in `token_ids`
+          (the common case, where closing tags are special tokens);
+        - "decode_offsets": the tag boundaries are located by decoding prefixes of
+          `token_ids` (multi-token tags that merge with neighbouring text);
+        - "retokenized": approximate counts from re-encoding the two halves, used
+          only when decoding `token_ids` does not reproduce the generated text.
+        """
+        delimiter_ids = self._encode_metadata_text(match.group(0))
+        start = self._find_last_subsequence(token_ids, delimiter_ids)
+        if start is not None:
+            return start, len(token_ids) - start - len(delimiter_ids), "delimiter_ids"
+
+        if self._decode_metadata_ids(token_ids) == text:
+            start = self._token_index_for_char(token_ids, match.start() + 1) - 1
+            end = self._token_index_for_char(token_ids, match.end())
+            return max(start, 0), len(token_ids) - end, "decode_offsets"
+
+        return (
+            len(self._encode_metadata_text(text[: match.start()])),
+            len(self._encode_metadata_text(text[match.end() :].lstrip())),
+            "retokenized",
+        )
+
+    def _process_completion(
+        self, completion: Any, until: list[str] | None
+    ) -> tuple[str, dict[str, Any]]:
+        """Split a vLLM completion into the scored answer and its metadata.
+
+        With `think_end_token` set, the answer is the text after the LAST match. If
+        there is no match, the outcome depends on why generation stopped:
+        - finish_reason == "length": the model was cut off while thinking, so the
+          answer is empty and the whole text is kept as reasoning (truncated);
+        - otherwise: the model answered without a thinking section, so the whole
+          text is the answer.
+        Task stop sequences are applied to the answer afterwards.
+        """
+        raw_text: str = completion.text
+        token_ids = list(getattr(completion, "token_ids", None) or [])
+        finish_reason = getattr(completion, "finish_reason", None)
+        metadata: dict[str, Any] = {
+            "finish_reason": finish_reason,
+            "stop_reason": getattr(completion, "stop_reason", None),
+            "generated_token_count": len(token_ids),
+            "word_count": len(raw_text.split()),
+        }
+
+        if self.think_end_token is None:
+            return postprocess_generated_text(raw_text, until, None), metadata
+
+        reasoning, answer, match = split_reasoning(raw_text, self.think_end_token)
+        truncated = match is None and finish_reason == "length"
+        if truncated:
+            reasoning, answer = raw_text, ""
+        answer = postprocess_generated_text(answer, until, None)
+        if not self.log_completion_metadata:
+            return answer, metadata
+
+        if match is not None:
+            reasoning_token_count, answer_token_count, count_method = (
+                self._count_split_tokens(raw_text, token_ids, match)
+            )
+        elif truncated:
+            reasoning_token_count, answer_token_count = len(token_ids), 0
+            count_method = "generated_token_count"
+        else:
+            reasoning_token_count, answer_token_count = 0, len(token_ids)
+            count_method = "generated_token_count"
+
+        return answer, metadata | {
+            "has_think_end_token": match is not None,
+            "think_end_token": self.think_end_token.pattern,
+            "matched_think_end_token": match.group(0) if match else None,
+            "truncated": truncated,
+            "reasoning": reasoning,
+            "reasoning_word_count": len(reasoning.split()),
+            "answer_word_count": len(answer.split()),
+            "reasoning_token_count": reasoning_token_count,
+            "answer_token_count": answer_token_count,
+            "token_count_method": count_method,
+        }
+
     def generate_until(
         self, requests: list[Instance], disable_tqdm: bool = False
     ) -> list[str]:
         assert self.tokenizer
         res = []
+        completion_metadata = []
 
         # batch tokenize contexts
         context, all_gen_kwargs = zip(*(req.args for req in requests), strict=True)
@@ -643,20 +773,31 @@ class VLLM(TemplateLM):
             for output, _context, _gen_kwargs in zip(
                 cont, context, _cache_gen_kwargs, strict=True
             ):
-                generated_text: str = output.outputs[0].text
-                # use secondary stop seqs to cut off should-have-been-stopped content post-hoc
-                generated_text = postprocess_generated_text(
-                    generated_text, _gen_kwargs.get("until"), self.think_end_token
+                # strip thinking content, then use secondary stop seqs to cut off
+                # should-have-been-stopped content post-hoc
+                generated_text, metadata = self._process_completion(
+                    output.outputs[0], _gen_kwargs.get("until")
                 )
                 res.append(generated_text)
+                if self.log_completion_metadata:
+                    completion_metadata.append(metadata)
                 self.cache_hook.add_partial(
-                    "generate_until", (_context, _gen_kwargs), generated_text
+                    "generate_until",
+                    (_context, _gen_kwargs),
+                    GenerationWithMetadata(generated_text, metadata)
+                    if self.log_completion_metadata
+                    else generated_text,
                 )
                 pbar.update(1)
 
         pbar.close()
         # reorder all group of results back to original unsorted form
-        return re_ords.get_original(res)
+        res = re_ords.get_original(res)
+        if self.log_completion_metadata:
+            completion_metadata = re_ords.get_original(completion_metadata)
+            for req, metadata in zip(requests, completion_metadata, strict=True):
+                req.generation_metadata.append(metadata)
+        return res
 
     def _loglikelihood_tokens(
         self,
@@ -810,6 +951,9 @@ class VLLM(TemplateLM):
         until = handle_stop_sequences(
             _gen_kwargs.pop("until", None), eos=eos[0] if isinstance(eos, list) else eos
         )
+        # Cohere/Aya models emit <|END_RESPONSE|> right before their EOS.
+        if "<|END_RESPONSE|>" not in until:
+            until.append("<|END_RESPONSE|>")
 
         # Extract max_tokens
         max_gen_toks = int(_gen_kwargs.pop("max_gen_toks", default_max_gen_toks))

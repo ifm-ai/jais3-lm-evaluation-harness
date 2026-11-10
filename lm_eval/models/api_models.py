@@ -315,8 +315,8 @@ class TemplateAPI(TemplateLM):
 
     @staticmethod
     def parse_generation_metadata(
-        outputs: Union[Any, List[Any]], **kwargs
-    ) -> Optional[List[dict[str, Any]]]:
+        outputs: Any | list[Any], **kwargs
+    ) -> list[dict[str, Any]] | None:
         """Return optional metadata aligned one-to-one with parsed generations."""
         return None
 
@@ -543,10 +543,20 @@ class TemplateAPI(TemplateLM):
                     ctxlens=ctxlens,
                 )
             )
+
+            # Convert `None`` values to `LMEVAL_MODEL_NONE_ANSWER_PLACEHOLDER` string to maintain consistency
+            answers = []
+            for a in tmp_answers:
+                if a is None:
+                    eval_logger.warning(
+                        f"API returned null content. Content filled with `LMEVAL_MODEL_NONE_ANSWER_PLACEHOLDER = {LMEVAL_MODEL_NONE_ANSWER_PLACEHOLDER}`. Check reasoning_content field or generation limits."
+                    )
+                    answers.append(LMEVAL_MODEL_NONE_ANSWER_PLACEHOLDER)
+                else:
+                    answers.append(a)
+
             if generate:
-                generation_metadata = self.parse_generation_metadata(
-                    outputs=outputs
-                )
+                generation_metadata = self.parse_generation_metadata(outputs=outputs)
                 if generation_metadata is not None:
                     if len(generation_metadata) != len(answers):
                         raise ValueError(
@@ -807,7 +817,7 @@ class TemplateAPI(TemplateLM):
                         "the parsed generations."
                     )
                 for generated_text, metadata, context in zip(
-                    generated_texts, chunk_metadata, contexts
+                    generated_texts, chunk_metadata, contexts, strict=False
                 ):
                     # Always append to res to maintain the correct number of items
                     # even if generation failed (generated_text is None)
@@ -823,15 +833,12 @@ class TemplateAPI(TemplateLM):
 
                     # partial caching only for successful generations
                     if generated_text is not None and context is not None:
-                        cache_value = (
-                            GenerationWithMetadata(generated_text, metadata)
-                            if metadata is not None
-                            else generated_text
-                        )
                         self.cache_hook.add_partial(
                             "generate_until",
                             (context, all_gen_kwargs[0]),
-                            cache_value,
+                            GenerationWithMetadata(generated_text, metadata)
+                            if metadata is not None
+                            else generated_text,
                         )
                     pbar.update(1)
         else:
@@ -863,19 +870,19 @@ class TemplateAPI(TemplateLM):
                         )
                     )
                 )
-                # Convert None values to empty strings to maintain consistency
                 for result in results:
                     if isinstance(result, GenerationWithMetadata):
                         generated_text, metadata = result
                     else:
                         generated_text, metadata = result, None
+                    # `TemplateAPI.amodel_call` already replaces None answers, but
+                    # subclasses overriding it (e.g. LiteLLM) may not.
                     if generated_text is None:
                         eval_logger.warning(
-                            "API returned null content. Check reasoning_content field or generation limits."
+                            f"API returned null content. Content filled with `LMEVAL_MODEL_NONE_ANSWER_PLACEHOLDER = {LMEVAL_MODEL_NONE_ANSWER_PLACEHOLDER}`. Check reasoning_content field or generation limits."
                         )
-                        res.append("")
-                    else:
-                        res.append(generated_text)
+                        generated_text = LMEVAL_MODEL_NONE_ANSWER_PLACEHOLDER
+                    res.append(generated_text)
                     generation_metadata.append(metadata)
 
         res = re_ord.get_original(res)

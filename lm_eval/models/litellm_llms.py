@@ -19,6 +19,7 @@ import copy
 import logging
 from typing import TYPE_CHECKING
 
+from lm_eval.api.model import GenerationWithMetadata
 from lm_eval.api.registry import register_model
 from lm_eval.models.openai_completions import LocalChatCompletion
 
@@ -91,6 +92,7 @@ class LiteLLMChatCompletion(LocalChatCompletion):
                 eos=self.eos_string,
                 **kwargs,
             )
+            payload.setdefault("timeout", self.timeout)
             response = self._litellm.completion(**payload)
             return response.model_dump()
         except Exception as e:
@@ -98,6 +100,19 @@ class LiteLLMChatCompletion(LocalChatCompletion):
                 "LiteLLM completion failed for model %s: %s", self.model, e
             )
             raise
+
+    def parse_generation_metadata(self, outputs, **kwargs) -> list[dict]:
+        """Keep the complete serialized LiteLLM response for each generation."""
+        if not isinstance(outputs, list):
+            outputs = [outputs]
+
+        metadata = []
+        for output in outputs:
+            # Stay aligned with parse_generations(), including its one-result
+            # fallback for blocked or malformed responses.
+            response_count = len(self.parse_generations(outputs=output))
+            metadata.extend([output] * response_count)
+        return metadata
 
     async def amodel_call(
         self,
@@ -110,7 +125,7 @@ class LiteLLMChatCompletion(LocalChatCompletion):
         ctxlens: list[int] | None = None,
         gen_kwargs: dict | None = None,
         **kwargs,
-    ) -> list[str] | list[tuple[float, bool]] | None:
+    ) -> list[str] | list[GenerationWithMetadata] | list[tuple[float, bool]] | None:
         gen_kwargs = copy.deepcopy(gen_kwargs)
         payload = self._create_payload(
             self.create_message(messages),
@@ -119,6 +134,7 @@ class LiteLLMChatCompletion(LocalChatCompletion):
             seed=self._seed,
             **kwargs,
         )
+        payload.setdefault("timeout", self.timeout)
         cache_method = "generate_until" if generate else "loglikelihood"
         acquired = await sem.acquire()
         try:
@@ -131,9 +147,23 @@ class LiteLLMChatCompletion(LocalChatCompletion):
                     outputs=outputs, tokens=messages, ctxlens=ctxlens
                 )
             )
+            if generate:
+                generation_metadata = self.parse_generation_metadata(outputs=outputs)
+                if len(generation_metadata) != len(answers):
+                    raise ValueError(
+                        "Parsed generation metadata must have the same length as "
+                        "the parsed generations."
+                    )
+                answers = [
+                    GenerationWithMetadata(answer, metadata)
+                    for answer, metadata in zip(
+                        answers, generation_metadata, strict=True
+                    )
+                ]
             if cache_keys:
                 for res, cache in zip(answers, cache_keys, strict=True):
-                    if res is not None:
+                    text = res.text if isinstance(res, GenerationWithMetadata) else res
+                    if text is not None:
                         self.cache_hook.add_partial(cache_method, cache, res)
             return answers
         except BaseException as e:

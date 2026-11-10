@@ -4,6 +4,7 @@ import collections
 import fnmatch
 import itertools
 import logging
+import re
 import time
 from functools import wraps
 from typing import (
@@ -940,8 +941,67 @@ def maybe_truncate(
     return truncate_tokens(tokens, max_ctx_len, side=side), min_gen_toks
 
 
+def compile_think_end_token(
+    think_end_token: str | re.Pattern | None,
+) -> re.Pattern | None:
+    r"""Compile and validate a `think_end_token` regex.
+
+    `think_end_token` is a regex so that one value can cover the closing tags of
+    several model families, e.g. ``</think>|<channel\\|>|</ifm\\|think>``. Note
+    that regex metacharacters in literal tags must be escaped (``<\\|eom\\|>``,
+    not ``<|eom|>``, which would match ``<``, ``eom`` or ``>`` anywhere).
+    """
+    if think_end_token is None or isinstance(think_end_token, re.Pattern):
+        return think_end_token
+    try:
+        pattern = re.compile(think_end_token)
+    except re.error as e:
+        raise ValueError(
+            f"think_end_token={think_end_token!r} is not a valid regex: {e}"
+        ) from e
+    # An unescaped `|` turns a tag into an alternation of its fragments, which
+    # then matches the empty string or a bare `<`/`>` almost anywhere.
+    if any(pattern.fullmatch(probe) for probe in ("", "<", ">")):
+        raise ValueError(
+            f"think_end_token={think_end_token!r} matches an empty string or a "
+            "bare '<'/'>'; escape '|' inside tags (e.g. '<\\|eom\\|>')."
+        )
+    return pattern
+
+
+def split_reasoning(
+    generation: str, think_end_token: str | re.Pattern | None
+) -> tuple[str, str, re.Match | None]:
+    """Split a generation into reasoning and answer at the LAST end-of-thinking match.
+
+    Args:
+        generation (str): The generated text.
+        think_end_token (str | re.Pattern | None): Regex marking the end of the
+            thinking section.
+
+    Returns:
+        tuple[str, str, re.Match | None]: ``(reasoning, answer, match)``. If the
+            pattern does not match (or is None), returns ``("", generation, None)``;
+            callers decide how to treat a missing end-of-thinking marker.
+    """
+    pattern = compile_think_end_token(think_end_token)
+    if pattern is None:
+        return "", generation, None
+    last_matches = collections.deque(pattern.finditer(generation), maxlen=1)
+    if not last_matches:
+        return "", generation, None
+    last_match = last_matches[0]
+    return (
+        generation[: last_match.start()],
+        generation[last_match.end() :].lstrip(),
+        last_match,
+    )
+
+
 def postprocess_generated_text(
-    generation: str, stop: list[str] | str | None, think_end_token: str | None
+    generation: str,
+    stop: list[str] | str | None,
+    think_end_token: str | re.Pattern | None,
 ) -> str:
     """Post-processes the generated text by stripping stop sequences and optional thinking markers.
 
@@ -949,8 +1009,9 @@ def postprocess_generated_text(
         generation (str): The generated text to be processed.
         stop (list[str] | None): Stop sequence(s) to remove. Text is truncated
             at the first occurrence of any stop sequence.
-        think_end_token (str | None): Regex pattern marking end of thinking section.
-            If provided, returns only the text after the LAST match.
+        think_end_token (str | re.Pattern | None): Regex marking the end of the
+            thinking section. If provided, returns only the text after the LAST
+            match; if it does not match, the generation is left unchanged.
 
     Returns:
         str: The processed generation - text before stop sequences and after thinking sections.
@@ -958,7 +1019,7 @@ def postprocess_generated_text(
     # Strip thinking content first so stop sequences apply to the response,
     # not to the reasoning trace (which often contains \n\n etc.)
     if think_end_token:
-        generation = generation.split(think_end_token)[-1].lstrip()
+        _, generation, _ = split_reasoning(generation, think_end_token)
     if stop:
         stop = [stop] if isinstance(stop, str) else stop
         for term in stop:
