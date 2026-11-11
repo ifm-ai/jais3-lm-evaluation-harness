@@ -912,12 +912,15 @@ def maybe_truncate(
 
     warning = f"Context length ({ctx_len}) + max_gen_toks ({max_gen_toks}) = {ctx_len + max_gen_toks} exceeds model's max length ({max_model_len})"
 
-    # Case 2: Do not adjust generation tokens, just truncate prompt
+    # Case 2: Do not adjust generation tokens, just truncate prompt.
+    # When max_gen_toks equals the model window, the reserved context budget is
+    # 0 and left-truncation (`tokens[-0:]`) is a no-op. Skip the warning unless
+    # tokens are actually dropped, otherwise every request logs a false overflow.
     if not shrink_gen_toks:
-        maybe_warn(f"{warning}. Truncating context from {side=}.", verbose)
-        return truncate_tokens(
-            tokens, max_model_len - max_gen_toks, side=side
-        ), max_gen_toks
+        truncated = truncate_tokens(tokens, max_model_len - max_gen_toks, side=side)
+        if len(truncated) < ctx_len:
+            maybe_warn(f"{warning}. Truncating context from {side=}.", verbose)
+        return truncated, max_gen_toks
 
     # Case 3: Prompt fits, but need to reduce max_tokens
     if (new_max := max_model_len - ctx_len) >= min_gen_toks:
@@ -927,18 +930,15 @@ def maybe_truncate(
         )
         return tokens, new_max
 
-    # Case 4: Need to truncate prompt to fit min_tokens
-    # Reserve space for min_tokens, use rest for prompt
-    if (max_ctx_len := max_model_len - min_gen_toks) <= 0:
-        raise ValueError(
-            f"Model context window ({max_model_len}) is too small to fit "
-            f"initial context len ({ctx_len}) + minimum generation len ({min_gen_toks})"
-        )
-    maybe_warn(
-        f"{warning}. Truncating context from {side=} to {max_ctx_len} tokens to reserve {min_gen_toks=} for generation.",
-        verbose,
+    # Case 4: The prompt alone leaves no room for min_gen_toks. Truncating it
+    # would change the benchmark input, so refuse instead.
+    # TODO: add an argument to opt back into prompt truncation if ever needed.
+    raise ValueError(
+        f"Prompt ({ctx_len} tokens) + minimum generation length ({min_gen_toks}) "
+        f"exceeds the model's context window ({max_model_len}). Prompt truncation "
+        "is disabled: use a model with a larger window, raise max_model_len, or "
+        "drop this task."
     )
-    return truncate_tokens(tokens, max_ctx_len, side=side), min_gen_toks
 
 
 def compile_think_end_token(
@@ -1009,9 +1009,8 @@ def postprocess_generated_text(
         generation (str): The generated text to be processed.
         stop (list[str] | None): Stop sequence(s) to remove. Text is truncated
             at the first occurrence of any stop sequence.
-        think_end_token (str | re.Pattern | None): Regex marking the end of the
-            thinking section. If provided, returns only the text after the LAST
-            match; if it does not match, the generation is left unchanged.
+        think_end_token (str | None): Token marking end of thinking section. If provided,
+            returns only the text after this token (discarding thinking content).
 
     Returns:
         str: The processed generation - text before stop sequences and after thinking sections.

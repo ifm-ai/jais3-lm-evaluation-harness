@@ -88,58 +88,19 @@ class TestMaybeTruncate:
         assert result_tokens == [1, 2, 3, 4, 5]
         assert result_gen == 3
 
-    # Case 4: adjust_gen_toks=True — truncate prompt with strategy
-    def test_case4_truncate_left(self):
+    # Case 4: shrink_gen_toks=True — prompt truncation is disabled, so it raises
+    @pytest.mark.parametrize("side", ["left", "right", "middle"])
+    def test_case4_raises_instead_of_truncating(self, side):
         tokens = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-        result_tokens, result_gen = maybe_truncate(
-            tokens,
-            max_gen_toks=5,
-            max_model_len=6,
-            min_gen_toks=2,
-            side="left",
-            shrink_gen_toks=True,
-        )
-        assert result_tokens == [7, 8, 9, 10]
-        assert result_gen == 2
-
-    def test_case4_truncate_right(self):
-        tokens = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-        result_tokens, result_gen = maybe_truncate(
-            tokens,
-            max_gen_toks=5,
-            max_model_len=6,
-            min_gen_toks=2,
-            side="right",
-            shrink_gen_toks=True,
-        )
-        assert result_tokens == [1, 2, 3, 4]
-        assert result_gen == 2
-
-    def test_case4_truncate_middle(self):
-        tokens = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-        result_tokens, result_gen = maybe_truncate(
-            tokens,
-            max_gen_toks=5,
-            max_model_len=6,
-            min_gen_toks=2,
-            side="middle",
-            shrink_gen_toks=True,
-        )
-        # max_ctx_len=4: left=2, right=2 -> [1, 2] + [9, 10]
-        assert result_tokens == [1, 2, 9, 10]
-        assert result_gen == 2
-
-    def test_case4_default_strategy_is_left(self):
-        tokens = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-        result_tokens, result_gen = maybe_truncate(
-            tokens,
-            max_gen_toks=5,
-            max_model_len=6,
-            min_gen_toks=2,
-            shrink_gen_toks=True,
-        )
-        assert result_tokens == [7, 8, 9, 10]
-        assert result_gen == 2
+        with pytest.raises(ValueError, match="Prompt truncation is disabled"):
+            maybe_truncate(
+                tokens,
+                max_gen_toks=5,
+                max_model_len=6,
+                min_gen_toks=2,
+                side=side,
+                shrink_gen_toks=True,
+            )
 
     def test_min_gen_toks_zero_reduces_to_zero(self):
         # Prompt exactly fills context window, gen toks reduced to 0
@@ -154,19 +115,17 @@ class TestMaybeTruncate:
         assert result_tokens == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
         assert result_gen == 0
 
-    def test_min_gen_toks_zero_truncates_prompt(self):
-        # Prompt exceeds max_len, but min_gen_toks=0 means all space goes to prompt
+    def test_min_gen_toks_zero_still_raises_on_overflow(self):
+        # Prompt exceeds max_len: even with min_gen_toks=0 the prompt is not truncated
         tokens = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-        result_tokens, result_gen = maybe_truncate(
-            tokens,
-            max_gen_toks=5,
-            max_model_len=8,
-            min_gen_toks=0,
-            shrink_gen_toks=True,
-        )
-        # max_ctx_len = 8 - 0 = 8, left-truncate to 8
-        assert result_tokens == [3, 4, 5, 6, 7, 8, 9, 10]
-        assert result_gen == 0
+        with pytest.raises(ValueError, match="Prompt truncation is disabled"):
+            maybe_truncate(
+                tokens,
+                max_gen_toks=5,
+                max_model_len=8,
+                min_gen_toks=0,
+                shrink_gen_toks=True,
+            )
 
     def test_raises_when_max_len_too_small(self):
         tokens = [1, 2, 3, 4, 5]

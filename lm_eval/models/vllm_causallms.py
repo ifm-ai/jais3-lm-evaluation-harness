@@ -717,6 +717,44 @@ class VLLM(TemplateLM):
         # eos_token (e.g. "</s>") is correct — prefer the string when decode is empty.
         if not eos and getattr(self.tokenizer, "eos_token", None):
             eos = self.tokenizer.eos_token
+
+        # Check every prompt before generating anything: prompts are never
+        # truncated, so a prompt that leaves no room to generate fails the run.
+        too_long = [
+            (req.task_name, len(enc))
+            for req, enc in zip(requests, context_encoding, strict=True)
+            if len(enc) >= self.max_length
+        ]
+        if too_long:
+            raise ValueError(
+                f"{len(too_long)} prompt(s) don't fit the context window "
+                f"({self.max_length} tokens); the longest is "
+                f"{max(n for _, n in too_long)} tokens. Tasks: "
+                f"{sorted({str(t) for t, _ in too_long})}. Prompt truncation is "
+                "disabled: use a model with a larger window, raise max_model_len, "
+                "or drop these tasks."
+            )
+        # Budgets above (window - prompt) are clamped silently per request;
+        # summarize the effective budgets once instead of warning per request.
+        requested = [
+            self.modify_gen_kwargs(gk, eos=eos, default_max_gen_toks=self.max_gen_toks)[2]
+            for gk in all_gen_kwargs
+        ]
+        effective = [
+            min(r, self.max_length - len(enc))
+            for r, enc in zip(requested, context_encoding, strict=True)
+        ]
+        if any(e < r for e, r in zip(effective, requested, strict=True)):
+            mean = sum(effective) / len(effective)
+            std = (sum((e - mean) ** 2 for e in effective) / len(effective)) ** 0.5
+            eval_logger.info(
+                f"Context window: {self.max_length} tokens. Generation budgets are "
+                f"clamped per request to (window - prompt) over {len(effective)} "
+                f"requests: min={min(effective)} (longest prompt: "
+                f"{max(len(enc) for enc in context_encoding)} tokens), "
+                f"max={max(effective)}, mean={mean:.0f}, std={std:.0f}."
+            )
+
         for chunk in chunks:
             context_and_encoding, all_gen_kwargs = zip(*chunk, strict=True)
             context, context_encoding = zip(*context_and_encoding, strict=True)
@@ -732,13 +770,16 @@ class VLLM(TemplateLM):
                     gen_kwargs, eos=eos, default_max_gen_toks=self.max_gen_toks
                 )
 
-                # set the max length in tokens of inputs ("context_enc")
-                # max len for inputs = max length, minus room to generate the max new tokens
+                # clamp the budget to the room left after the prompt (summarized
+                # once above); maybe_truncate then only guards against overflow
+                # and raises instead of truncating the prompt
+                max_gen_toks = min(max_gen_toks, self.max_length - len(toks))
                 toks, max_gen_toks = maybe_truncate(
                     toks,
                     max_gen_toks=max_gen_toks,
                     max_model_len=self.max_length,
                     side=self.truncation_side,
+                    shrink_gen_toks=True,
                     verbose=True,
                 )
                 context_encoding_truncated.append(toks)
