@@ -262,7 +262,9 @@ class VLLM(TemplateLM):
 
     @property
     def max_length(self) -> int:
-        if self._max_length:  # if max length manually set, return it
+        # a positive value is a fixed window; -1 (vLLM auto-fit) or None means
+        # vLLM chose the window at startup, so read it back from the engine
+        if self._max_length and self._max_length > 0:
             return self._max_length
         if self.data_parallel_size <= 1:
             return self.model.llm_engine.model_config.max_model_len
