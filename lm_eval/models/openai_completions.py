@@ -216,8 +216,7 @@ class LocalChatCompletion(LocalCompletionsAPI):
 
         return payload
 
-    @staticmethod
-    def parse_generations(outputs: Union[Dict, List[Dict]], **kwargs) -> List[str]:
+    def parse_generations(self, outputs: dict | list[dict], **kwargs) -> list[str]:
         res = []
         if not isinstance(outputs, list):
             outputs = [outputs]

@@ -31,6 +31,38 @@ if TYPE_CHECKING:
 eval_logger = logging.getLogger(__name__)
 
 
+# --- Custom OpenAI-compatible providers ---------------------------------------
+# litellm doesn't ship these providers, so we register them at runtime
+# (equivalent to adding them to litellm/llms/openai_like/providers.json).
+# litellm doesn't know which params their models accept, and with
+# drop_params=True it would silently strip valid ones such as reasoning_effort.
+# For these providers we send every param and let the server reject bad values.
+# Use them as ``--model_args model=<slug>/<server model id>``,
+# e.g. ``ifm/IFM/K2-Horizon-375B-A23B``.
+CUSTOM_PROVIDERS = {
+    "ifm": {
+        "base_url": "https://api.ifm.ai/v1",
+        "api_key_env": "IFM_API_KEY",
+        "api_base_env": "IFM_API_BASE",  # optional override of base_url
+    },
+}
+
+
+def register_custom_providers() -> None:
+    from litellm.llms.openai_like.json_loader import (
+        JSONProviderRegistry,
+        SimpleProviderConfig,
+    )
+
+    for slug, config in CUSTOM_PROVIDERS.items():
+        if not JSONProviderRegistry.exists(slug):
+            JSONProviderRegistry._providers[slug] = SimpleProviderConfig(slug, config)
+
+
+def is_custom_provider(model: str) -> bool:
+    return model.split("/", 1)[0] in CUSTOM_PROVIDERS
+
+
 @register_model("litellm", "litellm-chat", "litellm-chat-completions")
 class LiteLLMChatCompletion(LocalChatCompletion):
     """LiteLLM chat completion model backend.
@@ -64,6 +96,7 @@ class LiteLLMChatCompletion(LocalChatCompletion):
                 "`pip install 'lm-eval[litellm]'` or `pip install litellm`",
             ) from None
 
+        register_custom_providers()
         super().__init__(
             base_url=base_url,
             tokenizer_backend=tokenizer_backend,
@@ -71,8 +104,19 @@ class LiteLLMChatCompletion(LocalChatCompletion):
             **kwargs,
         )
         self._litellm = litellm
-        # Drop provider-unsupported params (e.g. seed on Azure AI) instead of erroring
-        self._litellm.drop_params = True
+        # Custom providers validate params on their side (see CUSTOM_PROVIDERS above);
+        # for everyone else, drop unsupported params (e.g. seed on Azure AI).
+        self._send_all_params = is_custom_provider(self.model)
+        self._litellm.drop_params = not self._send_all_params
+
+    def _create_payload(self, *args, **kwargs) -> dict:
+        payload = super()._create_payload(*args, **kwargs)
+        if self._send_all_params:
+            # Without this list, litellm silently drops params it doesn't know.
+            payload["allowed_openai_params"] = [
+                k for k in payload if k not in ("messages", "model", "timeout")
+            ]
+        return payload
 
     def model_call(
         self,
