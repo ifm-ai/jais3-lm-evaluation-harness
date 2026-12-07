@@ -63,6 +63,62 @@ def is_custom_provider(model: str) -> bool:
     return model.split("/", 1)[0] in CUSTOM_PROVIDERS
 
 
+# --- Request logging ------------------------------------------------------------
+# ``log_requests=first|all`` logs the HTTP request litellm sends to the provider
+# as a curl command, after litellm's param mapping (e.g. reasoning_effort ->
+# reasoning.effort on OpenAI's Responses API), so the args actually sent can be
+# checked. It uses litellm's ``log_pre_api_call`` callback because the
+# per-request ``litellm_request_debug`` flag is lost on the Responses API route.
+LOG_REQUESTS_MODES = ("none", "first", "all")
+SENSITIVE_HEADERS = ("authorization", "api-key", "x-api-key", "x-goog-api-key")
+
+
+def mask_headers(headers: dict) -> dict:
+    """Keep the first 4 characters of secret header values (``Bear****``)."""
+    return {
+        key: f"{str(value)[:4]}****"
+        if str(key).lower() in SENSITIVE_HEADERS
+        else value
+        for key, value in (headers or {}).items()
+    }
+
+
+def make_request_logger(mode: str):
+    from litellm.integrations.custom_logger import CustomLogger
+
+    class RequestLogger(CustomLogger):
+        def __init__(self):
+            super().__init__()
+            self.mode = mode
+            self.logged = 0
+
+        def log_pre_api_call(self, model, messages, kwargs):
+            if self.mode == "first" and self.logged:
+                return
+            try:
+                additional_args = kwargs.get("additional_args") or {}
+                header_flags = " ".join(
+                    f"-H '{key}: {value}'"
+                    for key, value in mask_headers(
+                        additional_args.get("headers") or {}
+                    ).items()
+                )
+                self.logged += 1
+                eval_logger.warning(
+                    "LiteLLM request #%d sent to the provider (log_requests=%s):\n"
+                    "curl -X POST %s \\\n%s \\\n-d '%s'",
+                    self.logged,
+                    self.mode,
+                    additional_args.get("api_base", "<unknown api_base>"),
+                    header_flags,
+                    additional_args.get("complete_input_dict", "<unknown body>"),
+                )
+            except Exception as e:  # never fail a request because of logging
+                eval_logger.warning("Could not log the LiteLLM request: %r", e)
+
+    return RequestLogger()
+
+
 @register_model("litellm", "litellm-chat", "litellm-chat-completions")
 class LiteLLMChatCompletion(LocalChatCompletion):
     """LiteLLM chat completion model backend.
@@ -85,8 +141,13 @@ class LiteLLMChatCompletion(LocalChatCompletion):
         base_url=None,
         tokenizer_backend=None,
         tokenized_requests=None,
+        log_requests="none",
         **kwargs,
     ):
+        if log_requests not in LOG_REQUESTS_MODES:
+            raise ValueError(
+                f"log_requests must be one of {LOG_REQUESTS_MODES}, got {log_requests!r}"
+            )
         try:
             import litellm
         except ModuleNotFoundError:
@@ -108,6 +169,9 @@ class LiteLLMChatCompletion(LocalChatCompletion):
         # for everyone else, drop unsupported params (e.g. seed on Azure AI).
         self._send_all_params = is_custom_provider(self.model)
         self._litellm.drop_params = not self._send_all_params
+        if log_requests != "none":
+            self._litellm.callbacks = [*self._litellm.callbacks, make_request_logger(log_requests)]
+            eval_logger.info("Logging LiteLLM requests: log_requests=%s", log_requests)
 
     def _create_payload(self, *args, **kwargs) -> dict:
         payload = super()._create_payload(*args, **kwargs)
