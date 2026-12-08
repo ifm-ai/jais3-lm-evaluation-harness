@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections import Counter, defaultdict
 from importlib.metadata import version
 from importlib.util import find_spec
 from typing import TYPE_CHECKING, Any, Literal, cast, overload
@@ -59,6 +60,21 @@ if TYPE_CHECKING:
 eval_logger = logging.getLogger(__name__)
 
 
+TRUNCATION_SIDES = ("none", "left", "right", "middle")
+
+
+def _range_stats(values, fmt="{:,.0f}", unit=""):
+    """'min – max (mean m)' for a non-empty list of numbers."""
+    lo, hi, mean = min(values), max(values), sum(values) / len(values)
+    if lo == hi:
+        return f"{fmt.format(lo)}{unit}"
+    return f"{fmt.format(lo)}{unit} – {fmt.format(hi)}{unit} (mean {fmt.format(mean)}{unit})"
+
+
+def _pct(count, total):
+    return f"{count:,} / {total:,} ({100 * count / total:.1f}%)"
+
+
 @register_model("vllm")
 class VLLM(TemplateLM):
     _DEFAULT_MAX_LENGTH = DEFAULT_MAX_LENGTH
@@ -95,7 +111,11 @@ class VLLM(TemplateLM):
         # finish reason) to `Instance.generation_metadata`.
         log_completion_metadata: bool = False,
         max_lora_rank: int = 16,
-        truncation_side: Literal["left", "right", "middle"] = "left",
+        # Prompts that leave less than min_gen_toks of room in the context window
+        # raise ("none", the default) or are cut from this side to leave exactly
+        # min_gen_toks. Prompts are never cut to make room for max_gen_toks.
+        truncation_side: Literal["none", "left", "right", "middle"] = "none",
+        min_gen_toks: int = 1,
         **kwargs,
     ):
         super().__init__()
@@ -123,8 +143,15 @@ class VLLM(TemplateLM):
         self.log_completion_metadata = log_completion_metadata
         self._max_length = max_model_len if max_model_len is not None else max_length
         self.tensor_parallel_size = int(tensor_parallel_size)
-        # truncation strategy for inputs exceeding max length
+        # truncation strategy for prompts that leave less than min_gen_toks of room
+        if truncation_side not in TRUNCATION_SIDES:
+            raise ValueError(
+                f"truncation_side must be one of {TRUNCATION_SIDES}, got {truncation_side!r}"
+            )
+        if int(min_gen_toks) < 1:
+            raise ValueError(f"min_gen_toks must be at least 1, got {min_gen_toks}")
         self.truncation_side = truncation_side
+        self.min_gen_toks = int(min_gen_toks)
         self.data_parallel_size = int(data_parallel_size)
         if self.data_parallel_size > 1 and kwargs.get("enable_expert_parallel", False):
             raise ValueError(
@@ -675,6 +702,135 @@ class VLLM(TemplateLM):
             "token_count_method": count_method,
         }
 
+    def _plan_generation(
+        self,
+        requests: list[Instance],
+        context_encoding: list[list[int]],
+        all_gen_kwargs: list[dict],
+        eos: str,
+    ) -> list[dict[str, Any]]:
+        """Decide each request's prompt tokens and generation budget, in request order.
+
+        Per request, with room = context window - prompt length:
+        - room >= max_gen_toks: unchanged;
+        - min_gen_toks <= room < max_gen_toks: keep the prompt, budget = room;
+        - room < min_gen_toks: with truncation_side="none" the run fails before
+          generating; otherwise the prompt is cut from that side to leave exactly
+          min_gen_toks. min_gen_toks is capped by the request's own max_gen_toks.
+        Logs one summary per task; nothing is logged per request.
+        """
+        window = self.max_length
+        if self.truncation_side != "none" and window <= self.min_gen_toks:
+            raise ValueError(
+                f"The model's context window ({window}) must be larger than "
+                f"min_gen_toks ({self.min_gen_toks}) to truncate prompts."
+            )
+        plans, too_long = [], []
+        for req, toks, gen_kwargs in zip(requests, context_encoding, all_gen_kwargs, strict=True):
+            requested = self.modify_gen_kwargs(
+                gen_kwargs, eos=eos, default_max_gen_toks=self.max_gen_toks
+            )[2]
+            min_gen = max(1, min(self.min_gen_toks, requested))
+            needs_truncation = window - len(toks) < min_gen
+            if needs_truncation and self.truncation_side == "none":
+                too_long.append((str(req.task_name), len(toks), len(toks) - (window - min_gen)))
+                plans.append(None)
+                continue
+            new_toks, max_gen_toks = maybe_truncate(
+                toks,
+                max_gen_toks=requested,
+                max_model_len=window,
+                min_gen_toks=min_gen,
+                side=self.truncation_side if needs_truncation else "left",
+                shrink_gen_toks=True,
+                verbose=False,
+                allow_prompt_truncation=needs_truncation,
+            )
+            assert len(new_toks) + max_gen_toks <= window
+            truncated = len(new_toks) < len(toks)
+            plans.append({
+                "tokens": new_toks,
+                "max_gen_toks": max_gen_toks,
+                "metadata": {
+                    "max_model_len": window,
+                    "prompt_token_count": len(new_toks),
+                    "original_prompt_token_count": len(toks),
+                    "prompt_truncated": truncated,
+                    "prompt_truncation_side": self.truncation_side if truncated else None,
+                    "requested_max_gen_toks": requested,
+                    "max_gen_toks": max_gen_toks,
+                },
+            })
+
+        if too_long:
+            self._raise_prompts_too_long(too_long, requests, window)
+        self._log_generation_plan(requests, plans, window)
+        return plans
+
+    def _raise_prompts_too_long(self, too_long, requests, window):
+        totals = Counter(str(req.task_name) for req in requests)
+        by_task = defaultdict(list)
+        for task, prompt_len, to_remove in too_long:
+            by_task[task].append((prompt_len, to_remove))
+        lines = []
+        for task in sorted(by_task):
+            items = by_task[task]
+            lines.append(
+                f"  [{task}] {_pct(len(items), totals[task])} prompts | prompt length "
+                f"(tokens): {_range_stats([p for p, _ in items])} | tokens to remove: "
+                f"{_range_stats([r for _, r in items])} | % of prompt to remove: "
+                f"{_range_stats([100 * r / p for p, r in items], '{:.1f}', '%')}"
+            )
+        raise ValueError(
+            f"Prompt truncation is disabled (truncation_side='none') and {len(too_long):,} "
+            f"prompt(s) leave less than min_gen_toks ({self.min_gen_toks:,}) tokens to "
+            f"generate in the {window:,}-token context window:\n"
+            + "\n".join(lines)
+            + "\nSet truncation_side to left, right or middle, lower min_gen_toks, raise "
+            "max_model_len, or drop these tasks."
+        )
+
+    def _log_generation_plan(self, requests, plans, window):
+        by_task = defaultdict(list)
+        for req, plan in zip(requests, plans, strict=True):
+            by_task[str(req.task_name)].append(plan["metadata"])
+        truncated_tasks = []
+        for task, metas in by_task.items():
+            n = len(metas)
+            requested = [m["requested_max_gen_toks"] for m in metas]
+            actual = [m["max_gen_toks"] for m in metas]
+            reduced = sum(a < r for a, r in zip(actual, requested))
+            cut = [m for m in metas if m["prompt_truncated"]]
+            lines = [
+                f"[{task}] {n:,} request{'s' if n != 1 else ''} | context window "
+                f"{window:,} tokens | min_gen_toks {self.min_gen_toks:,} | "
+                f"truncation {self.truncation_side}",
+                f"  Prompt length (tokens):         {_range_stats([m['original_prompt_token_count'] for m in metas])}",
+                f"  Requested max_gen_toks:         {_range_stats(requested)}",
+                f"  Actual max_gen_toks:            {_range_stats(actual)}",
+                f"  Budget reduced to fit window:   {_pct(reduced, n)}",
+                f"  Prompts truncated:              {_pct(len(cut), n)}",
+            ]
+            if cut:
+                removed = [m["original_prompt_token_count"] - m["prompt_token_count"] for m in cut]
+                share = [100 * r / m["original_prompt_token_count"] for r, m in zip(removed, cut)]
+                lines += [
+                    f"    cut from the {self.truncation_side} to leave min_gen_toks to generate",
+                    f"    tokens removed:               {_range_stats(removed)}",
+                    f"    % of prompt removed:          {_range_stats(share, '{:.1f}', '%')}",
+                ]
+                truncated_tasks.append(
+                    f"{task}: {_pct(len(cut), n)} prompts, up to {max(share):.1f}% of a prompt removed"
+                )
+            (eval_logger.warning if cut else eval_logger.info)("\n".join(lines))
+        if truncated_tasks:
+            eval_logger.warning(
+                f"Prompts were truncated in {len(truncated_tasks)} task(s): "
+                + "; ".join(truncated_tasks)
+                + ". Truncation changes the benchmark input: check whether these results "
+                "can be trusted (per-sample details are in the completion metadata)."
+            )
+
     def generate_until(
         self, requests: list[Instance], disable_tqdm: bool = False
     ) -> list[str]:
@@ -685,9 +841,19 @@ class VLLM(TemplateLM):
         # batch tokenize contexts
         context, all_gen_kwargs = zip(*(req.args for req in requests), strict=True)
         context_encoding = self.tok_encode(context)
+        # eos is needed to resolve each request's generation budget
+        eos = self.tokenizer.decode(self.eot_token_id)
+        # ChatGLM: eos_token_id can be a low id that decodes to "" while tokenizer_config's
+        # eos_token (e.g. "</s>") is correct — prefer the string when decode is empty.
+        if not eos and getattr(self.tokenizer, "eos_token", None):
+            eos = self.tokenizer.eos_token
+
+        # Decide every request's prompt and budget before generating anything,
+        # log one summary per task, and raise if prompts don't fit (no truncation).
+        plans = self._plan_generation(requests, context_encoding, all_gen_kwargs, eos)
         reqs = [
-            ((a, b), c)
-            for a, b, c in zip(context, context_encoding, all_gen_kwargs, strict=True)
+            ((a, plan["tokens"]), c, plan)
+            for a, c, plan in zip(context, all_gen_kwargs, plans, strict=True)
         ]
 
         def _collate_gen(_requests):
@@ -713,78 +879,21 @@ class VLLM(TemplateLM):
             disable=(disable_tqdm or (self.rank != 0)),
             desc="Running generate_until requests",
         )
-        # for each different set of kwargs, we execute all requests, by batch.
-        eos = self.tokenizer.decode(self.eot_token_id)
-        # ChatGLM: eos_token_id can be a low id that decodes to "" while tokenizer_config's
-        # eos_token (e.g. "</s>") is correct — prefer the string when decode is empty.
-        if not eos and getattr(self.tokenizer, "eos_token", None):
-            eos = self.tokenizer.eos_token
-
-        # Check every prompt before generating anything: prompts are never
-        # truncated, so a prompt that leaves no room to generate fails the run.
-        too_long = [
-            (req.task_name, len(enc))
-            for req, enc in zip(requests, context_encoding, strict=True)
-            if len(enc) >= self.max_length
-        ]
-        if too_long:
-            raise ValueError(
-                f"{len(too_long)} prompt(s) don't fit the context window "
-                f"({self.max_length} tokens); the longest is "
-                f"{max(n for _, n in too_long)} tokens. Tasks: "
-                f"{sorted({str(t) for t, _ in too_long})}. Prompt truncation is "
-                "disabled: use a model with a larger window, raise max_model_len, "
-                "or drop these tasks."
-            )
-        # Budgets above (window - prompt) are clamped silently per request;
-        # summarize the effective budgets once instead of warning per request.
-        requested = [
-            self.modify_gen_kwargs(gk, eos=eos, default_max_gen_toks=self.max_gen_toks)[2]
-            for gk in all_gen_kwargs
-        ]
-        effective = [
-            min(r, self.max_length - len(enc))
-            for r, enc in zip(requested, context_encoding, strict=True)
-        ]
-        if any(e < r for e, r in zip(effective, requested, strict=True)):
-            mean = sum(effective) / len(effective)
-            std = (sum((e - mean) ** 2 for e in effective) / len(effective)) ** 0.5
-            eval_logger.info(
-                f"Context window: {self.max_length} tokens. Generation budgets are "
-                f"clamped per request to (window - prompt) over {len(effective)} "
-                f"requests: min={min(effective)} (longest prompt: "
-                f"{max(len(enc) for enc in context_encoding)} tokens), "
-                f"max={max(effective)}, mean={mean:.0f}, std={std:.0f}."
-            )
-
         for chunk in chunks:
-            context_and_encoding, all_gen_kwargs = zip(*chunk, strict=True)
+            context_and_encoding, all_gen_kwargs, chunk_plans = zip(*chunk, strict=True)
             context, context_encoding = zip(*context_and_encoding, strict=True)
-            context_encoding_truncated = []
             sampling_params = []
             _cache_gen_kwargs = []
-            for toks, gen_kwargs in zip(context_encoding, all_gen_kwargs, strict=True):
+            for gen_kwargs, plan in zip(all_gen_kwargs, chunk_plans, strict=True):
                 assert isinstance(gen_kwargs, dict), (
                     f"Expected `gen_kwargs` to be of type `dict` but got {type(gen_kwargs)}"
                 )
 
-                kwargs, until, max_gen_toks = self.modify_gen_kwargs(
+                kwargs, until, _ = self.modify_gen_kwargs(
                     gen_kwargs, eos=eos, default_max_gen_toks=self.max_gen_toks
                 )
-
-                # clamp the budget to the room left after the prompt (summarized
-                # once above); maybe_truncate then only guards against overflow
-                # and raises instead of truncating the prompt
-                max_gen_toks = min(max_gen_toks, self.max_length - len(toks))
-                toks, max_gen_toks = maybe_truncate(
-                    toks,
-                    max_gen_toks=max_gen_toks,
-                    max_model_len=self.max_length,
-                    side=self.truncation_side,
-                    shrink_gen_toks=True,
-                    verbose=True,
-                )
-                context_encoding_truncated.append(toks)
+                # prompt and budget were decided (and summarized) in _plan_generation
+                max_gen_toks = plan["max_gen_toks"]
 
                 # When a reasoning model is active, task-level stop sequences
                 # (e.g. the fewshot delimiter "\n\n") should not go to vLLM —
@@ -807,20 +916,21 @@ class VLLM(TemplateLM):
 
             # perform batched generation
             cont = self._model_generate(
-                requests=context_encoding_truncated,
+                requests=list(context_encoding),
                 generate=True,
                 sampling_params=sampling_params,
             )
 
             # cache generations
-            for output, _context, _gen_kwargs in zip(
-                cont, context, _cache_gen_kwargs, strict=True
+            for output, _context, _gen_kwargs, plan in zip(
+                cont, context, _cache_gen_kwargs, chunk_plans, strict=True
             ):
                 # strip thinking content, then use secondary stop seqs to cut off
                 # should-have-been-stopped content post-hoc
                 generated_text, metadata = self._process_completion(
                     output.outputs[0], _gen_kwargs.get("until")
                 )
+                metadata = metadata | plan["metadata"]
                 res.append(generated_text)
                 if self.log_completion_metadata:
                     completion_metadata.append(metadata)

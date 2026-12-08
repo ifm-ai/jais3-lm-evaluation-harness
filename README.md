@@ -14,15 +14,19 @@ On top of that upstream commit:
 - **spBLEU and chrF++**. Register `spbleu` (sacreBLEU with the FLORES-200 tokenizer) and `chrfpp` as an alias of `chrf++`. Bootstrap stderr for both is capped at 100 iterations. `sacrebleu` is `>=2.3.0`.
 - `base_url` **on local chat**. `LocalChatCompletion` copies a `base_url` keyword into the request payload.
 - `think_end_token`. Documented as a regex; the text after the last match is kept.
-- **No prompt truncation in vLLM generation**. Prompts are never truncated: `maybe_truncate` raises instead of truncating when the prompt alone leaves no room to generate (case 4), and vLLM `generate_until` checks every prompt against the context window before generating, failing with the offending task names. Generation budgets are clamped silently per request to *window − prompt*, and one INFO line summarizes the effective budgets (min/max/mean/std). vLLM calls `maybe_truncate` with `shrink_gen_toks=True`, so after the clamp it only acts as a guard. `maybe_truncate` case 2 warns only when tokens are actually dropped.
+- **Prompt length handling in vLLM generation (opt-in truncation)**. Before generating, vLLM `generate_until` decides each request's prompt and budget (`VLLM._plan_generation`). With *room = window − prompt*:
+  - *room ≥ max_gen_toks*: unchanged.
+  - *min_gen_toks ≤ room < max_gen_toks*: the prompt is kept and the budget is reduced to *room*. Prompts are never cut to make room for the full `max_gen_toks`.
+  - *room < min_gen_toks*: with `truncation_side="none"` (default) the run fails before generating, listing per task how many prompts don't fit and how much would have to be removed. With `left`/`right`/`middle` the prompt is cut from that side to leave exactly `min_gen_toks`.
+
+  `min_gen_toks` (model arg, default 1) is capped by each request's own `max_gen_toks`, so tasks with small budgets aren't affected. Nothing is logged per request: one block per task gives prompt lengths, requested and actual budgets, how many budgets were reduced, and how many prompts were truncated with tokens and % of prompt removed (min – max, mean). The block is a WARNING when any prompt was cut, and a final WARNING lists the affected tasks. With `log_completion_metadata=True`, each sample also records `max_model_len`, `prompt_token_count`, `original_prompt_token_count`, `prompt_truncated`, `prompt_truncation_side`, `requested_max_gen_toks` and `max_gen_toks`. The existing `truncated` field still means "output cut off while thinking". `maybe_truncate` case 2 warns only when tokens are actually dropped.
 
   Keep in mind before changing this behavior:
-  - The evaluation pipeline sends a very large `max_gen_toks` (e.g. `1_048_576`), meaning "as much as fits", and relies on the clamp. Don't remove the clamp or set `shrink_gen_toks=False` in vLLM: with a budget ≥ the window, case 2 reserves zero or negative room for the prompt and mis-slices it.
-  - Re-enabling prompt truncation needs two changes: the up-front check in `VLLM.generate_until` *and* case 4 in `maybe_truncate`. Changing only one still raises. Do it behind an explicit opt-in argument (see the `TODO` in case 4), not by default.
-  - Case 4 lives in the shared `lm_eval/models/utils.py`, so it applies to any backend that calls `maybe_truncate` with `shrink_gen_toks=True`. The TensorRT-LLM backend uses the default `shrink_gen_toks=False` (case 2) and can still truncate prompts.
-  - `tests/models/test_model_utils.py` asserts that case 4 raises; update those tests with any change.
+  - The evaluation pipeline sends a very large `max_gen_toks` (e.g. `1_048_576`), meaning "as much as fits", and relies on the budget being reduced to *room*. Don't call `maybe_truncate` with `shrink_gen_toks=False` from vLLM: with a budget ≥ the window, case 2 reserves zero or negative room for the prompt and mis-slices it.
+  - `maybe_truncate` case 4 (prompt leaves less than `min_gen_toks`) still raises by default. It truncates only with `allow_prompt_truncation=True`, which vLLM passes only when `truncation_side` isn't `none`. Case 4 lives in the shared `lm_eval/models/utils.py`; the TensorRT-LLM backend uses the default `shrink_gen_toks=False` (case 2) and can still truncate prompts.
+  - `tests/models/test_model_utils.py` covers both case 4 paths; update those tests with any change.
   - The multi-turn harness (`mt-evaluation-harness`, `_fit_window`) has its own window logic and still left-truncates on overflow; keep the two consistent.
-  - With `data_parallel_size > 1`, `max_length` is estimated from the model config instead of read from the vLLM engine, so the clamp can be off if the two disagree.
+  - With `data_parallel_size > 1`, `max_length` is estimated from the model config instead of read from the vLLM engine, so the budgets can be off if the two disagree.
 
 
 | Folder                           | Change                                                                                                                                                   |

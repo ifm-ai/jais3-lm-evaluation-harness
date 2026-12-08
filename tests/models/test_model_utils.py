@@ -102,6 +102,69 @@ class TestMaybeTruncate:
                 shrink_gen_toks=True,
             )
 
+    # Case 4 with allow_prompt_truncation=True: cut the prompt to leave exactly min_gen_toks
+    @pytest.mark.parametrize(
+        ("side", "expected"),
+        [
+            ("left", [7, 8, 9, 10]),
+            ("right", [1, 2, 3, 4]),
+            ("middle", [1, 2, 9, 10]),
+        ],
+    )
+    def test_case4_truncates_when_allowed(self, side, expected):
+        tokens = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        result_tokens, result_gen = maybe_truncate(
+            tokens,
+            max_gen_toks=5,
+            max_model_len=6,
+            min_gen_toks=2,
+            side=side,
+            shrink_gen_toks=True,
+            allow_prompt_truncation=True,
+        )
+        assert result_tokens == expected
+        assert result_gen == 2
+        assert len(result_tokens) + result_gen == 6
+
+    def test_case4_truncates_prompt_that_fits_but_leaves_too_little_room(self):
+        # Prompt (7) fits the window (8) but leaves 1 < min_gen_toks (3)
+        tokens = [1, 2, 3, 4, 5, 6, 7]
+        result_tokens, result_gen = maybe_truncate(
+            tokens,
+            max_gen_toks=100,
+            max_model_len=8,
+            min_gen_toks=3,
+            shrink_gen_toks=True,
+            allow_prompt_truncation=True,
+        )
+        assert result_tokens == [3, 4, 5, 6, 7]
+        assert result_gen == 3
+
+    def test_allow_prompt_truncation_keeps_prompt_when_budget_can_shrink(self):
+        # Room (3) >= min_gen_toks (2): shrink the budget, never cut the prompt
+        tokens = [1, 2, 3, 4, 5]
+        result_tokens, result_gen = maybe_truncate(
+            tokens,
+            max_gen_toks=1_000_000,
+            max_model_len=8,
+            min_gen_toks=2,
+            shrink_gen_toks=True,
+            allow_prompt_truncation=True,
+        )
+        assert result_tokens == [1, 2, 3, 4, 5]
+        assert result_gen == 3
+
+    def test_allow_prompt_truncation_raises_when_window_too_small(self):
+        with pytest.raises(ValueError, match="must be larger than min_gen_toks"):
+            maybe_truncate(
+                [1, 2, 3, 4, 5],
+                max_gen_toks=5,
+                max_model_len=3,
+                min_gen_toks=3,
+                shrink_gen_toks=True,
+                allow_prompt_truncation=True,
+            )
+
     def test_min_gen_toks_zero_reduces_to_zero(self):
         # Prompt exactly fills context window, gen toks reduced to 0
         tokens = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]

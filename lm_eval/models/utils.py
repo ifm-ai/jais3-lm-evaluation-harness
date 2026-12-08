@@ -876,6 +876,7 @@ def maybe_truncate(
     side: Literal["left", "middle", "right"] = "left",
     shrink_gen_toks=False,
     verbose=True,
+    allow_prompt_truncation=False,
 ) -> tuple[list[int], int]:
     """Truncates input tokens and/or reduces max_gen_toks to fit within max_model_len.
 
@@ -884,7 +885,8 @@ def maybe_truncate(
         2. If shrink_gen_toks=False: Truncate context to fit max_model_len - max_gen_toks.
         3. If shrink_gen_toks=True:
                 a. First try reducing max_gen_toks (down to min_gen_toks) to fit the context.
-                b. If context still doesn't fit, truncate context to reserve space for min_gen_toks.
+                b. If context still doesn't fit: raise, or, with allow_prompt_truncation=True,
+                   truncate context from `side` to reserve exactly min_gen_toks.
 
     Args:
         tokens (list[int]): The input context tokens to potentially truncate.
@@ -895,6 +897,9 @@ def maybe_truncate(
         shrink_gen_toks (bool): Whether to adjust the generation tokens count
             to fit within the maximum length. Defaults to False.
         verbose (bool): Whether to log warnings when truncation or adjustments occur.
+        allow_prompt_truncation (bool): With shrink_gen_toks=True, truncate the prompt
+            when it leaves less than min_gen_toks of room instead of raising. Defaults
+            to False: truncating changes the benchmark input.
 
     Returns:
         tuple[list[int], int]: A tuple containing:
@@ -902,7 +907,8 @@ def maybe_truncate(
             - int: The adjusted maximum generation token count.
 
     Raises:
-        ValueError: when max_model_len <= min_gen_toks.
+        ValueError: when the prompt leaves less than min_gen_toks of room and
+            allow_prompt_truncation is False, or when max_model_len <= min_gen_toks.
     """
     ctx_len = len(tokens)
 
@@ -931,8 +937,20 @@ def maybe_truncate(
         return tokens, new_max
 
     # Case 4: The prompt alone leaves no room for min_gen_toks. Truncating it
-    # would change the benchmark input, so refuse instead.
-    # TODO: add an argument to opt back into prompt truncation if ever needed.
+    # changes the benchmark input, so it only happens when the caller opts in.
+    if allow_prompt_truncation:
+        if max_model_len <= min_gen_toks:
+            raise ValueError(
+                f"The model's context window ({max_model_len}) must be larger than "
+                f"min_gen_toks ({min_gen_toks}) to truncate prompts."
+            )
+        truncated = truncate_tokens(tokens, max_model_len - min_gen_toks, side=side)
+        maybe_warn(
+            f"{warning}. Truncating the prompt from {side=} to {len(truncated)} tokens "
+            f"to leave {min_gen_toks} tokens to generate.",
+            verbose,
+        )
+        return truncated, min_gen_toks
     raise ValueError(
         f"Prompt ({ctx_len} tokens) + minimum generation length ({min_gen_toks}) "
         f"exceeds the model's context window ({max_model_len}). Prompt truncation "
