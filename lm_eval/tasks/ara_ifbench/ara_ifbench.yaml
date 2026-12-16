@@ -90,5 +90,7 @@ metric_list:
     higher_is_better: true
 metadata:
   version: 1.0
-  repo_id: MBZUAI-IFM/ara-ifbench-wildchat
+  repo_id: IFM/ara-ifbench-wildchat  # private: needs HF_TOKEN with access
   config_name: single_turn
+  hf_dataset_kwargs:
+    revision: 200df4f7b12130b3ad586812e07e43f1f8f20839  # HF commit, pinned 2026-12-10

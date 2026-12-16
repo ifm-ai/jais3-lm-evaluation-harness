@@ -3,6 +3,16 @@ from functools import partial
 
 choices = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]
 
+def add_options_with_text(dataset):
+    def _add_field(doc):
+        opts = doc["options"]
+        doc["options_with_text"] = "\n".join(
+            f"{choices[i]}. {opt.strip()}"
+            for i, opt in enumerate(opts[:len(choices)])
+        )
+        return doc
+
+    return dataset.map(_add_field)
 
 def format_cot_example(example, including_answer=True):
     prompt = "Question:\n"
@@ -26,19 +36,17 @@ def format_cot_example(example, including_answer=True):
 
     return prompt
 
-
 def format_cot_target(example, including_answer=True):
     cot_content = example["cot_content"].replace("A: Let's think step by step. ", "")
     return cot_content
-
 
 doc_to_text = partial(format_cot_example, including_answer=False)
 fewshot_to_text = partial(format_cot_example, including_answer=False)
 fewshot_to_target = partial(format_cot_target, including_answer=True)
 
-
 def process_docs(dataset, subject):
-    return dataset.filter(lambda x: x["category"] == subject)
+    dataset = dataset.filter(lambda x: x["category"] == subject)
+    return add_options_with_text(dataset)
 
 
 process_biology = partial(process_docs, subject="biology")

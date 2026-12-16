@@ -1,5 +1,6 @@
-"""AA-LCR Arabic: same prompt construction as the English ``aa_lcr`` task, with
-questions, answers, and documents loaded from ``IFM/AA-LCR-1.1-AR``."""
+"""AA-LCR Arabic (v1.1): same prompt construction as the English ``aa_lcr`` task;
+questions, answers and documents come from IFM/AA-LCR-1.1-AR, which keeps the
+original file layout (AA-LCR_Dataset.csv + extracted_text zip)."""
 
 import os
 import unicodedata
@@ -10,6 +11,8 @@ from huggingface_hub import hf_hub_download
 
 REPO = "IFM/AA-LCR-1.1-AR"
 ZIP_FILENAME = "extracted_text/AA-LCR_extracted-text.zip"
+# same HF commit as dataset_kwargs.revision in _aa_lcr_ar_common_yaml, pinned 2026-12-14
+REVISION = "cf2518cc31dcfdf2a660d178a24d4fb762898d45"
 
 _DOC_TEMPLATE = "BEGIN DOCUMENT {i}:\n{doc}\nEND DOCUMENT {i}"
 _PROMPT_TEMPLATE = (
@@ -39,7 +42,7 @@ _DOC_INDEX = None
 def _doc_index() -> dict:
     global _DOC_INDEX
     if _DOC_INDEX is None:
-        zip_path = hf_hub_download(REPO, ZIP_FILENAME, repo_type="dataset")
+        zip_path = hf_hub_download(REPO, ZIP_FILENAME, repo_type="dataset", revision=REVISION)
         index = {}
         with zipfile.ZipFile(zip_path) as z:
             for info in z.infolist():
@@ -68,7 +71,7 @@ def _load_documents(set_id: str, filenames) -> list[str]:
             continue
         key = (set_id, name)
         if key not in index:
-            raise KeyError(f"AA-LCR-ar document not found in zip: set={set_id!r} file={name!r}")
+            raise KeyError(f"AA-LCR document not found in zip: set={set_id!r} file={name!r}")
         docs.append(index[key])
     return docs
 

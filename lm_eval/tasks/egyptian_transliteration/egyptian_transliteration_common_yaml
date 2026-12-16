@@ -1,0 +1,33 @@
+output_type: generate_until
+dataset_path: MBZUAI-Paris/EgyptianBench
+dataset_kwargs:
+  revision: 9cf41aa78b5b347b58995e978d1715d00aedb07c  # MBZUAI-Paris/EgyptianBench @ HF commit, pinned 2026-12-10
+dataset_name: transliteration
+test_split: test
+doc_to_text: !function utils.doc_to_text
+doc_to_target: !function utils.doc_to_target
+metric_list:
+  - metric: bleu
+  - metric: spbleu
+  # - metric: ter
+  - metric: chrf
+  - metric: chrfpp
+  - metric: !function utils.bert
+generation_kwargs:
+  until:
+    - "<end_of_turn>"
+    - "<eos>"
+    - "</s>"
+    - "<|end_of_text|>"
+    - "<|eot_id|>"
+    - "<|endoftext|>"
+    - "<|im_end|>"
+  do_sample: false
+  temperature: 0.0
+filter_list:
+  - name: "STRIP_ANSWER"
+    filter:
+      - function: "strip"
+# repeats: 1
+metadata:
+  version: 1.0

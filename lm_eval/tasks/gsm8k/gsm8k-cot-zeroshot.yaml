@@ -2,6 +2,8 @@ tag:
   - math_word_problems
 task: gsm8k_cot_zeroshot
 dataset_path: openai/gsm8k
+dataset_kwargs:
+  revision: 740312add88f781978c0658806c59bc2815b9866  # openai/gsm8k @ HF commit, pinned 2026-12-13
 dataset_name: main
 output_type: generate_until
 training_split: train
@@ -22,9 +24,13 @@ metric_list:
       - "\\.$"
 generation_kwargs:
   until:
-    - "Q:"
-    - "</s>"
-    - "<|im_end|>"
+    - <end_of_turn>
+    - <eos>
+    - </s>
+    - <|end_of_text|>
+    - <|eot_id|>
+    - <|endoftext|>
+    - <|im_end|>
   do_sample: false
 repeats: 1
 num_fewshot: 0

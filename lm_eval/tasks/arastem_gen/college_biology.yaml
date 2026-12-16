@@ -1,0 +1,8 @@
+dataset_path: parquet
+dataset_kwargs:
+  data_files:
+    test: arastem/college_biology.parquet
+include: _default_arastem_template_yaml
+# tag: arastem_college_biology
+task: arastem_college_biology_gen
+test_split: test

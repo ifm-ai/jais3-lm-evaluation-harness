@@ -1,0 +1,8 @@
+dataset_path: parquet
+dataset_kwargs:
+  data_files:
+    test: arastem/college_pharmacy.parquet
+include: _default_arastem_template_yaml
+# tag: arastem_college_pharmacy
+task: arastem_college_pharmacy_gen
+test_split: test

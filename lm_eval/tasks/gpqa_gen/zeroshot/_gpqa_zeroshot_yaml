@@ -1,4 +1,6 @@
 dataset_path: Idavidrein/gpqa
+dataset_kwargs:
+  revision: 83022cefff930aea54f654c0b282e74b9eeda5c6  # Idavidrein/gpqa @ HF commit, pinned 2026-12-13
 tag: gpqa_gen
 output_type: generate_until
 

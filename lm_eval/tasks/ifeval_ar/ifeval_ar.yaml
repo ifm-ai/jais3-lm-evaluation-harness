@@ -7,10 +7,8 @@ dataset_path: inception42/Arabic-IFEval
 dataset_name: null
 dataset_kwargs:
   revision: 48f209003f5c90055248d11b8f0e4ffd4162cb87
-  data_files:
-    test: ar_IFEval.jsonl
 output_type: generate_until
-test_split: test
+test_split: train  # the repo's single file ar_IFEval.jsonl; no data_files, so offline (HF_HUB_OFFLINE=1) runs find the cache
 num_fewshot: 0
 doc_to_text: "{{prompt}}"
 doc_to_target: 0

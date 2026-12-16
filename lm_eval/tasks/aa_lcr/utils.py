@@ -7,6 +7,8 @@ from huggingface_hub import hf_hub_download
 
 REPO = "ArtificialAnalysis/AA-LCR"
 ZIP_FILENAME = "extracted_text/AA-LCR_extracted-text.zip"
+# same HF commit as dataset_kwargs.revision in _aa_lcr_common_yaml, pinned 2026-12-13
+REVISION = "9a77ef56b717057ade24ceab4d273712a0b4f19e"
 
 _DOC_TEMPLATE = "BEGIN DOCUMENT {i}:\n{doc}\nEND DOCUMENT {i}"
 _PROMPT_TEMPLATE = (
@@ -36,7 +38,7 @@ _DOC_INDEX = None
 def _doc_index() -> dict:
     global _DOC_INDEX
     if _DOC_INDEX is None:
-        zip_path = hf_hub_download(REPO, ZIP_FILENAME, repo_type="dataset")
+        zip_path = hf_hub_download(REPO, ZIP_FILENAME, repo_type="dataset", revision=REVISION)
         index = {}
         with zipfile.ZipFile(zip_path) as z:
             for info in z.infolist():

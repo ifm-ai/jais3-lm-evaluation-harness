@@ -1,0 +1,9 @@
+dataset_path: IFM/FannOrFlop-MCQ_verified
+dataset_kwargs:
+  revision: 0f300d20d6d955c880b713c3bce060be743387b8  # IFM/FannOrFlop-MCQ_verified @ HF commit, pinned 2026-12-10
+dataset_name: poem_text__poet_name__meter
+include: _default_poetry_analysis_template_yaml
+tag: poem_text__poet_name__meter_task_gen
+task: poem_text__poet_name__meter_gen
+# task_alias: poem_text__poet_name__meter
+test_split: test

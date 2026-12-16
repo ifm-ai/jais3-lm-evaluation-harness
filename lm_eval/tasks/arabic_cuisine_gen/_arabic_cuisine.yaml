@@ -1,0 +1,15 @@
+# AraCuisine-Bench: 5 option orders (bench_v1..v5); the dataset card asks for the mean over all five.
+group: arabic_cuisine_gen
+task:
+  - arabic_cuisine_v1_gen
+  - arabic_cuisine_v2_gen
+  - arabic_cuisine_v3_gen
+  - arabic_cuisine_v4_gen
+  - arabic_cuisine_v5_gen
+aggregate_metric_list:
+  - metric: exact_match
+    filter_list: extract_answer
+    aggregation: mean
+    weight_by_size: true
+metadata:
+  version: 2.0

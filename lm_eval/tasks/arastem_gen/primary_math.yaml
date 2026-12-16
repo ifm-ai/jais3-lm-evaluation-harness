@@ -1,0 +1,8 @@
+dataset_path: parquet
+dataset_kwargs:
+  data_files:
+    test: arastem/primary_math.parquet
+include: _default_arastem_template_yaml
+# tag: arastem_primary_math
+task: arastem_primary_math_gen
+test_split: test

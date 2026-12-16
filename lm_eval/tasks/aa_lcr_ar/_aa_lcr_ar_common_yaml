@@ -1,4 +1,6 @@
 dataset_path: IFM/AA-LCR-1.1-AR
+dataset_kwargs:
+  revision: cf2518cc31dcfdf2a660d178a24d4fb762898d45  # IFM/AA-LCR-1.1-AR @ HF commit, pinned 2026-12-14
 test_split: test
 output_type: generate_until
 process_docs: !function utils.process_docs

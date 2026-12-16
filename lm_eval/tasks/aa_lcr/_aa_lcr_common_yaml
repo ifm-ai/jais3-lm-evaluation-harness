@@ -1,4 +1,6 @@
 dataset_path: ArtificialAnalysis/AA-LCR
+dataset_kwargs:
+  revision: 9a77ef56b717057ade24ceab4d273712a0b4f19e  # ArtificialAnalysis/AA-LCR @ HF commit, pinned 2026-12-13
 test_split: test
 output_type: generate_until
 process_docs: !function utils.process_docs
