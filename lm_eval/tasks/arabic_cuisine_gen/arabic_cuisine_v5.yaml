@@ -1,0 +1,4 @@
+include: _arabic_cuisine_template_yaml
+task: arabic_cuisine_v5_gen
+task_alias: option order v5
+dataset_name: bench_v5

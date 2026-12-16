@@ -1,0 +1,9 @@
+dataset_path: IFM/GATmath_verified
+dataset_kwargs:
+  revision: 7045e9de7a328db69a0b9982c68d7b9e43790781  # IFM/GATmath_verified @ HF commit, pinned 2026-12-10
+dataset_name: comparisons
+include: _default_gat_template_yaml
+task: gat_math_comparisons_gen
+test_split: test
+
+doc_to_text: !function utils.doc_to_text_default

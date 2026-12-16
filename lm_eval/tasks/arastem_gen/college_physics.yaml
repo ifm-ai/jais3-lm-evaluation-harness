@@ -1,0 +1,8 @@
+dataset_path: parquet
+dataset_kwargs:
+  data_files:
+    test: arastem/college_physics.parquet
+include: _default_arastem_template_yaml
+# tag: arastem_college_physics
+task: arastem_college_physics_gen
+test_split: test
