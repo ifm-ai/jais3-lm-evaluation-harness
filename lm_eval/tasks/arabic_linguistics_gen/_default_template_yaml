@@ -1,4 +1,6 @@
 dataset_path: IFM/arabic_linguistics
+dataset_kwargs:
+  revision: 60474c5d7172ca81229a4013900d0ffefbb85a1a  # IFM/arabic_linguistics @ HF commit, pinned 2026-12-10
 
 output_type: generate_until
 

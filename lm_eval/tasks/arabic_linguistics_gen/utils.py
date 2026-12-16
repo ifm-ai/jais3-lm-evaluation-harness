@@ -83,8 +83,29 @@ def _format_options(doc):
     )
 
 
+def _normalize_columns(doc):
+    """Derive question / sentence / options / answer from the source columns.
+
+    IFM/arabic_linguistics dropped these derived columns in commit 72ef16df ("Remove duplicate
+    columns"); they were exact copies of the columns used below (checked on all 10 files).
+    i'rab names the sentence and answer `Sentence` / `Correct Option`, tashkeel
+    `Undiacritized sentence` / `Correct option`.
+    """
+    if "options" not in doc:
+        doc["options"] = [doc[f"Option {letter}"] for letter in CHOICE_LETTERS]
+    if "question" not in doc:
+        doc["question"] = doc["Question"]
+    if "sentence" not in doc:
+        doc["sentence"] = doc["Sentence"] if "Sentence" in doc else doc["Undiacritized sentence"]
+    if "answer" not in doc:
+        answer = doc["Correct Option"] if "Correct Option" in doc else doc["Correct option"]
+        doc["answer"] = str(answer).strip()
+    return doc
+
+
 def add_options_with_text(dataset):
     def _add_field(doc):
+        doc = _normalize_columns(doc)
         doc["options_with_text"] = _format_options(doc)
         return doc
 

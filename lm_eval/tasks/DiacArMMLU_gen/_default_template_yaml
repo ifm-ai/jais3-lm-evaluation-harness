@@ -1,4 +1,6 @@
 dataset_path: IFM/Dialectal-Arabic-MMLU_verified
+dataset_kwargs:
+  revision: 1698233fb8829859c9c5bc721eae94509a522831  # IFM/Dialectal-Arabic-MMLU_verified @ HF commit, pinned 2026-12-10
 test_split: test
 output_type: generate_until
 doc_to_text: !function utils.doc_to_text

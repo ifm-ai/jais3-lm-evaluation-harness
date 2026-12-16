@@ -2,6 +2,8 @@ tag:
   - math_word_problems
 task: arabic_gsm8k-zeroshot
 dataset_path: IFM/Arabic-gsm8k_verified
+dataset_kwargs:
+  revision: 7004c5c0783fb16da73e62f5a47cab1c0820fae2  # IFM/Arabic-gsm8k_verified @ HF commit, pinned 2026-12-10
 # dataset_name: main_test
 output_type: generate_until
 training_split: main_train

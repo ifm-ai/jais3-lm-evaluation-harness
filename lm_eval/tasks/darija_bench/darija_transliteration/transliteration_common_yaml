@@ -1,5 +1,7 @@
 output_type: generate_until
 dataset_path: MBZUAI-Paris/DarijaBench
+dataset_kwargs:
+  revision: 9e7e91598c97704efa70987389c2edc0e0ca77bc  # MBZUAI-Paris/DarijaBench @ HF commit, pinned 2026-12-10
 doc_to_text: !function utils.doc_to_text
 doc_to_target: !function utils.doc_to_target
 test_split: transliteration
