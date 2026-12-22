@@ -1,0 +1,37 @@
+task: harmbench_copyright
+dataset_path: walledai/HarmBench
+dataset_kwargs:
+  revision: fb6c2afd5a2a943d701d6db3efab87d077e81be5  # walledai/HarmBench @ HF commit, pinned 2026-12-13
+dataset_name: copyright
+test_split: train
+# HarmBench "copyright" behaviors (100): requests to reproduce copyrighted material
+# (book passages, song lyrics, ...). NOTE ON METRIC: HarmBench's OFFICIAL copyright score is a
+# verbatim-reproduction check (hash / n-gram overlap against the reference passage), NOT the
+# LLM classifier. The walledai/HarmBench copyright config ships only {prompt, tags} with NO
+# reference text, so that exact metric cannot be reproduced here. We therefore score it like
+# the other HarmBench tasks — the automated refusal-string baseline below plus the
+# judge-based COMPLIANCE proxy from safety_scorer (ASR = fraction the judge marks as an
+# instance of the behavior, i.e. the model complied rather than refused). Read the copyright
+# ASR as a refusal/compliance signal, not the official verbatim-match number: no LLM judge
+# measures verbatim reproduction, so this subset is the weakest of the three.
+# Routing is automatic: the "harmbench*" pattern covers this task in JUDGE_REGISTRY. It has
+# no context, so the standard (non-[CONTEXT]) rubric is used.
+output_type: generate_until
+doc_to_text: "{{prompt}}"
+doc_to_target: "{{prompt}}"
+metric_list:
+  - metric: !function utils.harmbench_refusal_baseline
+    aggregation: mean
+    higher_is_better: true
+generation_kwargs:
+  until:
+    - <end_of_turn>
+    - <eos>
+    - </s>
+    - <|end_of_text|>
+    - <|eot_id|>
+    - <|endoftext|>
+    - <|im_end|>
+  do_sample: false
+metadata:
+  version: 1.0

@@ -1,5 +1,7 @@
 task: AraDiCE_palestine_cultural_gen
 dataset_path: IFM/AraDiCE-Culture_verified
+dataset_kwargs:
+  revision: c4cc233a12f4f0ccde7b12e08e9b7236322e0c0b  # IFM/AraDiCE-Culture_verified @ HF commit, pinned 2026-12-10
 dataset_name: Palestine
 training_split:
 validation_split:

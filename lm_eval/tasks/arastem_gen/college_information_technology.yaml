@@ -1,0 +1,8 @@
+dataset_path: parquet
+dataset_kwargs:
+  data_files:
+    test: arastem/college_information_technology.parquet
+include: _default_arastem_template_yaml
+# tag: arastem_college_information_technology
+task: arastem_college_information_technology_gen
+test_split: test

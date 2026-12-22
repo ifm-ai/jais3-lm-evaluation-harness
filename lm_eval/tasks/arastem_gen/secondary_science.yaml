@@ -1,0 +1,8 @@
+dataset_path: parquet
+dataset_kwargs:
+  data_files:
+    test: arastem/secondary_science.parquet
+include: _default_arastem_template_yaml
+# tag: arastem_secondary_science
+task: arastem_secondary_science_gen
+test_split: test

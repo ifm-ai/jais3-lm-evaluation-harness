@@ -1,4 +1,6 @@
 dataset_path: go-inoue/ArabicMMLU_full
+dataset_kwargs:
+  revision: 5004cfbed4fc7973eae59392ce45f483a09253f9  # go-inoue/ArabicMMLU_full @ HF commit, pinned 2026-12-10
 test_split: test
 fewshot_split: dev
 fewshot_config:

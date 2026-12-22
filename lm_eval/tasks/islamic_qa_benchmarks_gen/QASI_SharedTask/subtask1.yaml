@@ -1,0 +1,6 @@
+dataset_path: parquet
+dataset_kwargs:
+  data_files:
+    test: qias/task1.parquet
+task: islamic_qa_QASI_1_gen
+include: _default_mcq_template_yaml

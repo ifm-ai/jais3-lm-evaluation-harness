@@ -1,4 +1,6 @@
 dataset_path: facebook/belebele
+dataset_kwargs:
+  revision: c8e56b6fb6e58e7000e648ffb8828375ac7c059b  # facebook/belebele @ HF commit, pinned 2026-12-10
 fewshot_config:
   sampler: first_n
 output_type: generate_until
